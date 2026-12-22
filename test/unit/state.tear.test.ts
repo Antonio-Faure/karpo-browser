@@ -4,12 +4,12 @@
  * trees that differ in exactly one documented way.
  */
 
-import { describe, expect } from "vitest";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/vitest";
+import { describe, expect } from "vitest";
+import { stateOf, steadyStateOf } from "../../src/reading/state.ts";
 import type { Element, PageTree } from "../../src/reading/tree.ts";
 import { Keep } from "../../src/reading/tree.ts";
-import { stateOf, steadyStateOf } from "../../src/reading/state.ts";
 
 function element(node: number, role: string, name: string): Element {
   return {
@@ -38,8 +38,18 @@ function element(node: number, role: string, name: string): Element {
 function page(spec: { elements: Element[]; texts?: string[]; changing?: number[]; scrollTop?: number }): PageTree {
   const texts = spec.texts ?? [];
   const lines = [
-    ...spec.elements.map((_, element) => ({ line: { kind: "element" as const, element }, depth: 0, part: "viewport" as const, parent: undefined })),
-    ...texts.map((text) => ({ line: { kind: "text" as const, text }, depth: 0, part: "viewport" as const, parent: undefined })),
+    ...spec.elements.map((_, element) => ({
+      line: { kind: "element" as const, element },
+      depth: 0,
+      part: "viewport" as const,
+      parent: undefined,
+    })),
+    ...texts.map((text) => ({
+      line: { kind: "text" as const, text },
+      depth: 0,
+      part: "viewport" as const,
+      parent: undefined,
+    })),
   ];
   return {
     url: "https://site.test/",
@@ -73,7 +83,9 @@ describe("page state", () => {
       const tree = page({ elements: shuffled });
       // Remap the element lines to the shuffled indexes, as a real reading would.
       tree.lines = tree.lines.map(({ line, ...rest }) =>
-        line.kind === "element" ? { ...rest, line: { kind: "element", element: elements.indexOf(shuffled[line.element]!) } } : { ...rest, line },
+        line.kind === "element"
+          ? { ...rest, line: { kind: "element", element: elements.indexOf(shuffled[line.element]!) } }
+          : { ...rest, line },
       );
       expect(stateOf(tree)).toBe(stateOf(page({ elements })));
     }),
@@ -81,21 +93,30 @@ describe("page state", () => {
 
   propTest(
     "with nothing changing, the steady state is the state",
-    property(gen.array(gen.constantFrom(...names), { maxLength: 4 }), gen.array(gen.string({ maxLength: 6 }), { maxLength: 3 }), (labels, texts) => {
-      const tree = page({ elements: labels.map((label, i) => element(i + 1, "link", label)), texts });
-      expect(steadyStateOf(tree)).toBe(stateOf(tree));
-    }),
+    property(
+      gen.array(gen.constantFrom(...names), { maxLength: 4 }),
+      gen.array(gen.string({ maxLength: 6 }), { maxLength: 3 }),
+      (labels, texts) => {
+        const tree = page({ elements: labels.map((label, i) => element(i + 1, "link", label)), texts });
+        expect(steadyStateOf(tree)).toBe(stateOf(tree));
+      },
+    ),
   );
 
   propTest(
     "a changing line's own content does not move the steady state",
-    property(gen.array(gen.constantFrom(...names), { minLength: 1, maxLength: 4 }), gen.string({ maxLength: 6 }), gen.string({ maxLength: 6 }), (labels, a, b) => {
-      const elements = labels.map((label, i) => element(i + 1, "link", label));
-      const changing = elements.length; // the first text line
-      const one = page({ elements, texts: [a], changing: [changing] });
-      const other = page({ elements, texts: [b], changing: [changing] });
-      expect(steadyStateOf(one)).toBe(steadyStateOf(other));
-      if (a !== b) expect(stateOf(one)).not.toBe(stateOf(other));
-    }),
+    property(
+      gen.array(gen.constantFrom(...names), { minLength: 1, maxLength: 4 }),
+      gen.string({ maxLength: 6 }),
+      gen.string({ maxLength: 6 }),
+      (labels, a, b) => {
+        const elements = labels.map((label, i) => element(i + 1, "link", label));
+        const changing = elements.length; // the first text line
+        const one = page({ elements, texts: [a], changing: [changing] });
+        const other = page({ elements, texts: [b], changing: [changing] });
+        expect(steadyStateOf(one)).toBe(steadyStateOf(other));
+        if (a !== b) expect(stateOf(one)).not.toBe(stateOf(other));
+      },
+    ),
   );
 });
