@@ -184,7 +184,12 @@ function baseTokens(input: PackInput, fixed: readonly Choice[]): number {
 export function pack(input: PackInput): Packing {
   const fixed = fixedOptions(input.steps, input.texts);
   const groups = viewportGroups(input, fixed);
-  if (groups.length <= 1) return { kind: "one", packed: packWhole(input, fixed, undefined, { kind: "whole" }) };
+  if (groups.length <= 1) {
+    const packed = packWhole(input, fixed, undefined, { kind: "whole" });
+    // The doc's contract: one line of the viewport past the budget with what is always there cannot be packed.
+    if (packed.tokens > input.budget) throw new TooBig(packed.tokens, input.budget);
+    return { kind: "one", packed };
+  }
   const fitted: number[][] = [];
   for (const lines of groups) splitToFit(input, fixed, lines, fitted);
   const of = fitted.length;
