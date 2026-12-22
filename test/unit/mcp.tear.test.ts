@@ -19,13 +19,16 @@
 import { PassThrough } from "node:stream";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/vitest";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { serve } from "../../src/mcp.ts";
 
 /** A line that is not JSON, as the server reads it. */
 const NOT_JSON = "this is not json";
-/** The protocol versions the server speaks (mcp.ts PROTOCOL_VERSIONS). */
+/** The protocol versions the server speaks (mcp.ts PROTOCOL_VERSIONS), and one it does not. */
 const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const UNSUPPORTED_PROTOCOL_VERSION = "1999-01-01";
+/** The JSON-RPC version every message carries. */
+const JSONRPC_VERSION = "2.0";
 /** The JSON-RPC error codes the server answers with (mcp.ts). */
 const PARSE_ERROR = -32700;
 const INVALID_PARAMS = -32602;
@@ -38,7 +41,11 @@ interface Answer {
   method?: string;
 }
 
-const ping = (id: unknown) => JSON.stringify({ jsonrpc: "2.0", id, method: "ping" });
+const ping = (id: unknown) => JSON.stringify({ jsonrpc: JSONRPC_VERSION, id, method: "ping" });
+/** An id and its message whose UTF-8 takes several bytes, and the least offset a split can be at. */
+const MULTIBYTE_ID = "é😀𝄞";
+const MULTIBYTE_LINE = Buffer.from(`${ping(MULTIBYTE_ID)}\n`, "utf8");
+const MIN_SPLIT_OFFSET = 1;
 
 /** Serves the messages written (`lines`, each ending a line unless it is bytes), and answers read. */
 async function exchange(lines: (string | Uint8Array)[]): Promise<Answer[]> {
@@ -74,10 +81,10 @@ describe("the MCP server", () => {
     property(gen.constantFrom(1, "seven", 0), async (id) => {
       const answers = await exchange([
         `${ping(id)}\n`,
-        `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+        `${JSON.stringify({ jsonrpc: JSONRPC_VERSION, method: "notifications/initialized" })}\n`,
       ]);
       expect(answers).toHaveLength(1);
-      expect(one(answers).jsonrpc).toBe("2.0");
+      expect(one(answers).jsonrpc).toBe(JSONRPC_VERSION);
       expect(one(answers).id).toBe(id);
       expect(one(answers).result).toEqual({});
     }),
@@ -97,9 +104,9 @@ describe("the MCP server", () => {
 
   propTest(
     "negotiates a protocol version that asks for itself",
-    property(gen.constantFrom("2025-06-18", "2025-03-26", "2024-11-05", "1999-01-01", ""), async (asked) => {
+    property(gen.constantFrom(...SUPPORTED, UNSUPPORTED_PROTOCOL_VERSION, ""), async (asked) => {
       const initialize = (version: string) =>
-        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: version } });
+        JSON.stringify({ jsonrpc: JSONRPC_VERSION, id: 1, method: "initialize", params: { protocolVersion: version } });
       const first = one(await exchange([`${initialize(asked)}\n`]));
       const version = (first.result as { protocolVersion: string }).protocolVersion;
       const again = one(await exchange([`${initialize(version)}\n`]));
@@ -109,21 +116,18 @@ describe("the MCP server", () => {
     }),
   );
 
-  propTest(
-    "lists each tool once, described and schema'd",
-    property(gen.constantFrom(0), async () => {
-      const answers = await exchange([`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`]);
-      const tools = (one(answers).result as { tools: { name: string; description: string; inputSchema: unknown }[] })
-        .tools;
-      expect(tools.length).toBeGreaterThan(0);
-      expect(new Set(tools.map((tool) => tool.name)).size).toBe(tools.length);
-      for (const tool of tools) {
-        expect(tool.name).not.toBe("");
-        expect(tool.description).not.toBe("");
-        expect(tool.inputSchema).toBeDefined();
-      }
-    }),
-  );
+  it("lists each tool once, described and schema'd", async () => {
+    const answers = await exchange([`${JSON.stringify({ jsonrpc: JSONRPC_VERSION, id: 1, method: "tools/list" })}\n`]);
+    const tools = (one(answers).result as { tools: { name: string; description: string; inputSchema: unknown }[] })
+      .tools;
+    expect(tools.length).toBeGreaterThan(0);
+    expect(new Set(tools.map((tool) => tool.name)).size).toBe(tools.length);
+    for (const tool of tools) {
+      expect(tool.name).not.toBe("");
+      expect(tool.description).not.toBe("");
+      expect(tool.inputSchema).toBeDefined();
+    }
+  });
 
   propTest(
     "refuses an unknown tool or unusable arguments by params, then serves on",
@@ -139,7 +143,7 @@ describe("the MCP server", () => {
       ),
       async (call) => {
         const answers = await exchange([
-          `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: call })}\n`,
+          `${JSON.stringify({ jsonrpc: JSONRPC_VERSION, id: 1, method: "tools/call", params: call })}\n`,
           `${ping(2)}\n`,
         ]);
         // A call is answered from its queue, after the ping that came later.
@@ -153,14 +157,10 @@ describe("the MCP server", () => {
 
   propTest(
     "reads a message split anywhere in its bytes, even inside a character",
-    property(gen.int(1, 100), async (at) => {
-      const id = "é😀𝄞";
-      const bytes = Buffer.from(`${ping(id)}\n`, "utf8");
-      // Anywhere in the line, the multi-byte characters included.
-      const cut = ((at - 1) % (bytes.length - 1)) + 1;
-      const answers = await exchange([bytes.subarray(0, cut), bytes.subarray(cut)]);
+    property(gen.int(MIN_SPLIT_OFFSET, MULTIBYTE_LINE.length - 1), async (cut) => {
+      const answers = await exchange([MULTIBYTE_LINE.subarray(0, cut), MULTIBYTE_LINE.subarray(cut)]);
       expect(answers).toHaveLength(1);
-      expect(one(answers).id).toBe(id);
+      expect(one(answers).id).toBe(MULTIBYTE_ID);
       expect(one(answers).result).toEqual({});
     }),
   );
