@@ -125,7 +125,7 @@ function actable(tree: PageTree): number[] {
 }
 
 const elements = gen.int(1, 8);
-const part = gen.constantFrom("above", "below") as unknown as import("@anomaly/tear/pbt").Generator<"above" | "below">;
+const part = gen.constantFrom("above", "below").map((shown): "above" | "below" => (shown === "above" ? "above" : "below"));
 
 describe("writing the page", () => {
   propTest(
