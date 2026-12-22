@@ -95,11 +95,6 @@ const CHARS = [
   "𝄞",
 ];
 
-/** The most characters a generated text, count or cut is given. */
-const MOST_CHARS = 12;
-/** Digits of a generated integer text, one at least. */
-const MOST_DIGITS = 20;
-
 const text = gen.array(gen.constantFrom(...CHARS), { maxLength: MOST_CHARS }).map((chars) => chars.join(""));
 const count = gen.int(0, MOST_CHARS);
 /** A text of characters ASCII has no capital of: the ones any case folding must leave alone. */
@@ -200,7 +195,9 @@ describe("text", () => {
     "reads an integer as a decimal, within 64 bits",
     property(
       gen.constantFrom("", "-", "+"),
-      gen.array(gen.constantFrom("0", "1", "5", "9"), { minLength: 1, maxLength: MOST_DIGITS }).map((digits) => digits.join("")),
+      gen
+        .array(gen.constantFrom("0", "1", "5", "9"), { minLength: 1, maxLength: MOST_DIGITS })
+        .map((digits) => digits.join("")),
       (sign, digits) => {
         const value = sign + digits;
         const whole = integer(value);
