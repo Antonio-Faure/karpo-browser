@@ -41,10 +41,30 @@ const FEW_RUNS = 10;
 const SETTLE = "settle";
 const OPEN = "open";
 
-/** Durations a settle counts quiet by, as a caller may give them. */
-const rules = gen.record({ quietMs: gen.int(50, 400), networkQuietMs: gen.int(50, 400) });
+/** Durations a settle counts quiet by, as a caller may give them: kept under DOCUMENT_ONLY_QUIET_MS (800). */
+const MIN_RULE_MS = 50;
+const MAX_RULE_MS = 400;
+/** The least the network's quiet can be, within one poll. */
+const MIN_NETWORK_QUIET_MS = 1;
+/** How many polls an answer may take, and the most other requests an opened page settles past. */
+const MIN_ANSWER_POLLS = 1;
+const MAX_ANSWER_POLLS = 10;
+const MAX_OTHER_REQUESTS = 3;
+/** How often a churning document changes, the churn steps, and the polls given past the cap. */
+const CHURN_INTERVAL_MS = 10;
+const MIN_CHURN = 1;
+const MAX_CHURN = 4;
+const EXTRA_POLLS = 2;
+
+const rules = gen.record({
+  quietMs: gen.int(MIN_RULE_MS, MAX_RULE_MS),
+  networkQuietMs: gen.int(MIN_RULE_MS, MAX_RULE_MS),
+});
 /** The same, with a network that is quiet within one poll: the document's quiet decides. */
-const networkSoon = gen.record({ quietMs: gen.int(50, 400), networkQuietMs: gen.int(1, POLL_MS) });
+const networkSoon = gen.record({
+  quietMs: gen.int(MIN_RULE_MS, MAX_RULE_MS),
+  networkQuietMs: gen.int(MIN_NETWORK_QUIET_MS, POLL_MS),
+});
 
 /** `ms` rounded up to the settle's poll: when the settle first reads the page past it. */
 const polled = (ms: number): number => Math.ceil(ms / POLL_MS) * POLL_MS;
@@ -118,13 +138,15 @@ describe("settle", () => {
   propTest(
     "settles an opened page once its complete document stood still, whatever else is open",
     { maxRuns: LEAST_RUNS, slowCaseMs: null },
-    property(gen.int(0, 3), (others) =>
+    property(gen.int(0, MAX_OTHER_REQUESTS), (others) =>
       underFakeTimers(async () => {
         const { browser, tab } = await attached();
         browser.page = { ready: "complete", changedAt: Date.now() - LONG_AGO_MS };
-        // An image that never ends keeps the network from ever counting quiet: the document's quiet decides.
-        request(browser, "pixel", "Image");
-        for (let at = 0; at < others; at += 1) request(browser, `ad${at}`, "Image", INNER_FRAME);
+        // A poll that never ends keeps the network from ever counting quiet: the document's quiet decides.
+        request(browser, "poll", "Fetch");
+        for (let at = 0; at < others; at += 1) request(browser, `ad${at}`, "Script", INNER_FRAME);
+        // Opened before the settle, or the poll would count as data asked for since.
+        await vi.advanceTimersByTimeAsync(POLL_MS);
         const ending = tab.settleOpened(SETTLE_MS, OPEN);
         expect(await timed(ending, browser, OPEN, OPEN_QUIET_MS + POLL_MS)).toBe(OPEN_QUIET_MS);
         expect(await ending).toBe("document_complete");
@@ -135,38 +157,41 @@ describe("settle", () => {
   propTest(
     "waits for the page's own data asked for since, then the quiet",
     { maxRuns: FEW_RUNS, slowCaseMs: null },
-    property(gen.constantFrom("XHR", "Fetch", "Script"), gen.int(1, 10), (type, hundreds) =>
-      underFakeTimers(async () => {
-        const answerMs = hundreds * POLL_MS;
-        const { browser, tab } = await attached();
-        browser.page = { ready: "complete", changedAt: Date.now() - LONG_AGO_MS };
-        request(browser, "pixel", "Image");
-        // The poll opened before the settle, or it would count as data asked for since.
-        await vi.advanceTimersByTimeAsync(POLL_MS);
-        const ending = tab.settleOpened(SETTLE_MS, OPEN);
-        request(browser, "results", type);
-        setTimeout(() => {
-          browser.tell("Network.loadingFinished", { requestId: "results" });
-          browser.page.changedAt = Date.now();
-        }, answerMs);
-        expect(await timed(ending, browser, OPEN, answerMs + OPEN_QUIET_MS + POLL_MS)).toBe(answerMs + OPEN_QUIET_MS);
-        expect(await ending).toBe("document_complete");
-      }),
+    property(
+      gen.constantFrom("XHR", "Fetch", "Script"),
+      gen.int(MIN_ANSWER_POLLS, MAX_ANSWER_POLLS),
+      (type, hundreds) =>
+        underFakeTimers(async () => {
+          const answerMs = hundreds * POLL_MS;
+          const { browser, tab } = await attached();
+          browser.page = { ready: "complete", changedAt: Date.now() - LONG_AGO_MS };
+          request(browser, "pixel", "Image");
+          // The poll opened before the settle, or it would count as data asked for since.
+          await vi.advanceTimersByTimeAsync(POLL_MS);
+          const ending = tab.settleOpened(SETTLE_MS, OPEN);
+          request(browser, "results", type);
+          setTimeout(() => {
+            browser.tell("Network.loadingFinished", { requestId: "results" });
+            browser.page.changedAt = Date.now();
+          }, answerMs);
+          expect(await timed(ending, browser, OPEN, answerMs + OPEN_QUIET_MS + POLL_MS)).toBe(answerMs + OPEN_QUIET_MS);
+          expect(await ending).toBe("document_complete");
+        }),
     ),
   );
 
   propTest(
     "caps a document that never stops changing, no sooner nor much later than told",
     { maxRuns: FEW_RUNS, slowCaseMs: null },
-    property(gen.int(1, 4), (churn) =>
+    property(gen.int(MIN_CHURN, MAX_CHURN), (churn) =>
       underFakeTimers(async () => {
         const { browser, tab } = await attached();
         browser.page = { ready: "complete", changedAt: Date.now() - LONG_AGO_MS };
         const changing = setInterval(() => {
           browser.page.changedAt = Date.now();
-        }, churn * 10);
+        }, churn * CHURN_INTERVAL_MS);
         const ending = tab.settle(SHORT_MS, SETTLE);
-        await vi.advanceTimersByTimeAsync(SHORT_MS + POLL_MS * 2);
+        await vi.advanceTimersByTimeAsync(SHORT_MS + POLL_MS * EXTRA_POLLS);
         clearInterval(changing);
         const end = await ending;
         const ms = browser.timings.record().settles[SETTLE]!.ms;
