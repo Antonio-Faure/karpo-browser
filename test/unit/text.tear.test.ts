@@ -66,6 +66,10 @@ function wordsByUnicode(text: string): string[] {
   return found;
 }
 
+/** The longest text these properties build, and the most characters they ask for. */
+const MOST_CHARS = 12;
+/** The longest integer text a 64-bit bound is checked over. */
+const MOST_DIGITS = 20;
 /** Characters that tell the reading's idea of text from JavaScript's. */
 const CHARS = [
   "a",
@@ -91,8 +95,17 @@ const CHARS = [
   "𝄞",
 ];
 
-const text = gen.array(gen.constantFrom(...CHARS), { maxLength: 12 }).map((chars) => chars.join(""));
-const count = gen.int(0, 12);
+/** The most characters a generated text, count or cut is given. */
+const MOST_CHARS = 12;
+/** Digits of a generated integer text, one at least. */
+const MOST_DIGITS = 20;
+
+const text = gen.array(gen.constantFrom(...CHARS), { maxLength: MOST_CHARS }).map((chars) => chars.join(""));
+const count = gen.int(0, MOST_CHARS);
+/** A text of characters ASCII has no capital of: the ones any case folding must leave alone. */
+const nonAscii = gen
+  .array(gen.constantFrom("É", "é", "😀", "𝄞", "\u0301"), { maxLength: MOST_CHARS })
+  .map((chars) => chars.join(""));
 
 describe("text", () => {
   propTest(
@@ -139,7 +152,7 @@ describe("text", () => {
 
   propTest(
     "cuts to the characters asked for, an ellipsis where it was cut",
-    property(text, gen.int(1, 12), (value, max) => {
+    property(text, gen.int(1, MOST_CHARS), (value, max) => {
       const shorter = cut(value, max);
       expect(length(shorter)).toBeLessThanOrEqual(max);
       if (length(value) <= max) {
@@ -152,12 +165,23 @@ describe("text", () => {
   );
 
   propTest(
+    "lowers no character ASCII has no capital of",
+    property(nonAscii, (value) => {
+      expect(asciiLower(value)).toBe(value);
+    }),
+  );
+
+  propTest(
     "lowers ASCII only, and compares but for its case",
     property(text, text, (a, b) => {
       expect(asciiLower(asciiLower(a))).toBe(asciiLower(a));
       expect(sameButAsciiCase(a, a)).toBe(true);
       expect(sameButAsciiCase(a, b)).toBe(sameButAsciiCase(b, a));
       expect(sameButAsciiCase(a, asciiLower(a))).toBe(true);
+      // Only ASCII letters are lowered: every other character stays as it is.
+      for (const character of a) {
+        if ((character.codePointAt(0) ?? 0) > 0x7f) expect(asciiLower(character)).toBe(character);
+      }
     }),
   );
 
@@ -176,7 +200,7 @@ describe("text", () => {
     "reads an integer as a decimal, within 64 bits",
     property(
       gen.constantFrom("", "-", "+"),
-      gen.array(gen.constantFrom("0", "1", "5", "9"), { minLength: 1, maxLength: 20 }).map((digits) => digits.join("")),
+      gen.array(gen.constantFrom("0", "1", "5", "9"), { minLength: 1, maxLength: MOST_DIGITS }).map((digits) => digits.join("")),
       (sign, digits) => {
         const value = sign + digits;
         const whole = integer(value);
