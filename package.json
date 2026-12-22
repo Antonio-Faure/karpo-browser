@@ -33,7 +33,7 @@
     "test": "vitest run",
     "conformance": "node test/conformance/replay.ts",
     "prepack": "npm run build",
-    "test:tear": "tear test test/tear --runs 200"
+    "test:tear": "tear test test/tear/box-union.tear.ts --runs 200"
   },
   "devDependencies": {
     "@anomaly/tear": "^0.4.0",

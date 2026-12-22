@@ -7,7 +7,7 @@
  * compared with the oracle in `reply`.
  */
 
-import { assert, expect, g, generated, host, test } from "@anomaly/tear/mbt";
+import { expect, g, generated, host, test } from "@anomaly/tear/mbt";
 import { BoxUnion, type Rect } from "../../src/reading/geometry.ts";
 
 type Act = { op: "add"; rect: Rect } | { op: "query"; rect: Rect };
@@ -16,11 +16,23 @@ interface Ref {
   boxes: Rect[];
 }
 
+/** The boxes the model draws: anywhere around the union, small enough to overlap often. */
+const COORD_MIN = -4;
+const COORD_MAX = 10;
+const SIDE_MIN = 1;
+const SIDE_MAX = 6;
+/** The area the union is built over; the model's boxes all lie inside it. */
+const AREA: Rect = { x: -8, y: -8, w: 32, h: 32 };
+/** The longest sequence one trial takes, and how often an add is offered over a query. */
+const MAX_STEPS = 24;
+const ADD_WEIGHT = 3;
+const QUERY_WEIGHT = 2;
+
 const rectGen = g.object({
-  x: g.int(-4, 10),
-  y: g.int(-4, 10),
-  w: g.int(1, 6),
-  h: g.int(1, 6),
+  x: g.int(COORD_MIN, COORD_MAX),
+  y: g.int(COORD_MIN, COORD_MAX),
+  w: g.int(SIDE_MIN, SIDE_MAX),
+  h: g.int(SIDE_MIN, SIDE_MAX),
 });
 
 /** Whether every unit cell of `r` is covered by one of `boxes`: the contract, by brute force. */
@@ -35,7 +47,7 @@ function cellsHold(boxes: Rect[], r: Rect): boolean {
 }
 
 const union = host<BoxUnion, Act, Reply, Record<string, never>>({
-  open: () => new BoxUnion({ x: -8, y: -8, w: 32, h: 32 }),
+  open: () => new BoxUnion({ ...AREA }),
   act(u, a) {
     if (a.op === "add") {
       u.add(a.rect);
@@ -49,14 +61,14 @@ const union = host<BoxUnion, Act, Reply, Record<string, never>>({
 export default test<Act, Ref, { union: typeof union }>({
   id: "box-union",
   description: "a box union holds exactly what its boxes cover",
-  maxSteps: 24,
+  maxSteps: MAX_STEPS,
   hosts: { union },
 
   state: () => ({ boxes: [] }),
 
   choices: () => [
-    generated("add", g.object({ op: g.constant("add"), rect: rectGen }), 3),
-    generated("query", g.object({ op: g.constant("query"), rect: rectGen }), 2),
+    generated("add", g.object({ op: g.constant("add"), rect: rectGen }), ADD_WEIGHT),
+    generated("query", g.object({ op: g.constant("query"), rect: rectGen }), QUERY_WEIGHT),
   ],
 
   act(w, a) {
