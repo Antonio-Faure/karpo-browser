@@ -20,8 +20,8 @@ import { propTest } from "@anomaly/tear/pbt/vitest";
 import { describe, expect } from "vitest";
 import { Texts } from "../../src/contracts/texts.ts";
 import { DEFAULT_PROFILE } from "../../src/profile.ts";
-import type { Element, PageTree, TreeLine } from "../../src/reading/tree.ts";
-import { acts, Keep, PARTS } from "../../src/reading/tree.ts";
+import type { Element, PageTree, Part, TreeLine } from "../../src/reading/tree.ts";
+import { acts, Keep } from "../../src/reading/tree.ts";
 import type { Selection, Written } from "../../src/reading/write.ts";
 import {
   elementLine,
@@ -35,6 +35,13 @@ import {
 
 const TEXTS = new Texts(DEFAULT_PROFILE.texts);
 const MARK = "tried here 2 times";
+/** The marker the text block opens with (write.ts TEXT_PART). */
+const TEXT_PART = "text:";
+/** The most extra elements, left-out lines, name characters and nearest summary elements. */
+const MOST_EXTRA_ELEMENTS = 8;
+const MOST_LEFT_OUT = 4;
+const MOST_NAME_CHARS = 10;
+const SUMMARY_NEAREST = 4;
 /** The longest name an element's line writes here. */
 const NAME_CHARS = SHORT_NAME_CHARS;
 const marking = new Map<number, string>();
@@ -72,13 +79,13 @@ function element(number: number, extra: Partial<Element> = {}): Element {
 function page(count: number): PageTree {
   const lines: TreeLine[] = [];
   const elements: Element[] = [];
-  const line = (of: TreeLine["line"], parent?: number) => {
-    lines.push({ line: of, depth: 0, part: "viewport", parent });
+  const line = (of: TreeLine["line"], parent?: number, part: Part = "viewport") => {
+    lines.push({ line: of, depth: 0, part, parent });
     return lines.length - 1;
   };
-  const add = (each: Element, parent?: number) => {
-    elements.push(each);
-    return line({ kind: "element", element: elements.length - 1 }, parent);
+  const add = (each: Element, parent?: number, part: Part = "viewport") => {
+    elements.push({ ...each, part });
+    return line({ kind: "element", element: elements.length - 1 }, parent, part);
   };
   const banner = line({ kind: "region", role: "banner", name: "" });
   add(element(2), banner);
@@ -93,6 +100,11 @@ function page(count: number): PageTree {
   // One at the top level: a page always has a line under no region to compare with.
   add(element(5 + count));
   line({ kind: "text", text: "A second text" }, form);
+  // The parts off the screen hold their own regions and elements.
+  ["above", "below"].forEach((part, which) => {
+    const region = line({ kind: "region", role: part, name: "" }, undefined, part as Part);
+    for (let at = 0; at < count; at += 1) add(element(100 + 100 * which + at), region, part as Part);
+  });
   return {
     url: "https://site.test/",
     title: "",
@@ -124,8 +136,8 @@ function actable(tree: PageTree): number[] {
   });
 }
 
-const elements = gen.int(1, 8);
-const part = gen.constantFrom("above", "below").map((shown): "above" | "below" => (shown === "above" ? "above" : "below"));
+const elements = gen.int(1, MOST_EXTRA_ELEMENTS);
+const part = gen.constantFrom<"above" | "below">("above", "below");
 
 describe("writing the page", () => {
   propTest(
@@ -136,13 +148,12 @@ describe("writing the page", () => {
       for (const at of viewportLines(tree)) expect(count(tree, written, at)).toBe(1);
       expect(written.offered).toEqual(actable(tree));
       for (const each of written.offered) expect(acts(tree.elements[each]!)).toBe(true);
-      for (const each of written.offered) expect(acts(tree.elements[each]!)).toBe(true);
     }),
   );
 
   propTest(
     "writes none of the lines left out, and offers none of their elements",
-    property(elements, gen.array(gen.int(0, 99), { maxLength: 4 }), (count_, chosen) => {
+    property(elements, gen.array(gen.int(0, MOST_LEFT_OUT), { maxLength: MOST_LEFT_OUT }), (count_, chosen) => {
       const tree = page(count_);
       const lines = viewportLines(tree);
       const out = new Set(chosen.map((at) => lines[at % lines.length]!));
@@ -166,13 +177,23 @@ describe("writing the page", () => {
       const ofPart = tree.lines.flatMap(({ part: at, line }, index) =>
         at === shown && line.kind === "element" ? [index] : [],
       );
+      expect(ofPart.length).toBeGreaterThan(0);
       for (const at of ofPart) expect(count(tree, summary, at)).toBe(0);
+      const ofPartElements = new Set(
+        ofPart.flatMap((at) => {
+          const line = tree.lines[at]!.line;
+          return line.kind === "element" ? [line.element] : [];
+        }),
+      );
+      // One region per part: the nearest at most.
+      const offeredOfPart = summary.offered.filter((each) => ofPartElements.has(each));
+      expect(offeredOfPart.length).toBe(Math.min(SUMMARY_NEAREST, ofPartElements.size));
     }),
   );
 
   propTest(
     "writes an element's line from its number and words, and ends it with a mark",
-    property(gen.string({ maxLength: 10 }), (name) => {
+    property(gen.string({ maxLength: MOST_NAME_CHARS }), (name) => {
       const each = element(2, {
         name,
         states: [
@@ -203,7 +224,7 @@ describe("writing the page", () => {
     property(elements, (count_) => {
       const tree = page(count_);
       const written = writePage(tree, wholeSelection(), marking, { ...reading, textInTree: false }, TEXTS);
-      const marker = written.lines.findIndex((line) => line.trim() === "text:");
+      const marker = written.lines.findIndex((line) => line.trim() === TEXT_PART);
       expect(marker).toBeGreaterThanOrEqual(0);
       for (const at of tree.lines.flatMap(({ line }, index) => (line.kind === "text" ? [index] : []))) {
         const said = lineText(tree, at, marking, TEXTS, true);
