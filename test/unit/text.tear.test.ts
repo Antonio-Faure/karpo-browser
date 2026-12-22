@@ -68,8 +68,12 @@ function wordsByUnicode(text: string): string[] {
 
 /** The longest text these properties build, and the most characters they ask for. */
 const MOST_CHARS = 12;
-/** The longest integer text a 64-bit bound is checked over. */
+/** The longest integer text a 64-bit bound is checked over, and the shortest cut. */
 const MOST_DIGITS = 20;
+const LEAST_CUT_CHARS = 1;
+/** The bounds of a signed 64-bit integer, as src/text.ts reads them. */
+const INT64_MIN = -(2n ** 63n);
+const INT64_MAX = 2n ** 63n - 1n;
 /** Characters that tell the reading's idea of text from JavaScript's. */
 const CHARS = [
   "a",
@@ -147,7 +151,7 @@ describe("text", () => {
 
   propTest(
     "cuts to the characters asked for, an ellipsis where it was cut",
-    property(text, gen.int(1, MOST_CHARS), (value, max) => {
+    property(text, gen.int(LEAST_CUT_CHARS, MOST_CHARS), (value, max) => {
       const shorter = cut(value, max);
       expect(length(shorter)).toBeLessThanOrEqual(max);
       if (length(value) <= max) {
@@ -205,8 +209,8 @@ describe("text", () => {
         const read = decimal(value);
         // -0 reads back as -0, the bigint as 0: the same number for the reading.
         expect(read === 0 ? 0 : read).toBe(Number(whole));
-        expect(whole).toBeGreaterThanOrEqual(-(2n ** 63n));
-        expect(whole).toBeLessThanOrEqual(2n ** 63n - 1n);
+        expect(whole).toBeGreaterThanOrEqual(INT64_MIN);
+        expect(whole).toBeLessThanOrEqual(INT64_MAX);
       },
     ),
   );
