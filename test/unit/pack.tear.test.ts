@@ -14,9 +14,9 @@
 
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/vitest";
-import { describe, expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Texts } from "../../src/contracts/texts.ts";
-import type { PackInput, Packing } from "../../src/decider/pack.ts";
+import type { Packed, PackInput, Packing } from "../../src/decider/pack.ts";
 import { pack, packFinalists, TooBig } from "../../src/decider/pack.ts";
 import type { PageSteps } from "../../src/decider/request.ts";
 import { estimate } from "../../src/decider/tokens.ts";
@@ -110,6 +110,35 @@ const buttons = gen.int(LEAST_BUTTONS, MOST_BUTTONS);
 const choices = gen.int(2, 8);
 const budget = gen.int(1_500, 30_000);
 
+/** A long viewport: 22 buttons and 220 text lines of 392 characters, under three nested regions. */
+function crowded(): PageTree {
+  const elements = Array.from({ length: 22 }, (_, n) => button(n + 2, `Link ${n}`));
+  const lines: TreeLine[] = [];
+  let parent: number | undefined;
+  for (const [role, name] of [
+    ["main", ""],
+    ["section", "Results"],
+    ["list", "Page 1"],
+  ] as const) {
+    lines.push({ line: { kind: "region", role, name }, depth: 0, part: "viewport", parent });
+    parent = lines.length - 1;
+  }
+  for (const index of elements.keys()) {
+    lines.push({ line: { kind: "element", element: index }, depth: 0, part: "viewport", parent });
+  }
+  const text = "x".repeat(392);
+  for (let at = 0; at < 220; at += 1) lines.push({ line: { kind: "text", text }, depth: 0, part: "viewport", parent });
+  return {
+    url: "https://site.test/restaurant",
+    title: "",
+    scroll: { top: 0, maxTop: 0 },
+    viewport: { x: 0, y: 0, w: 1280, h: 720 },
+    elements,
+    lines,
+    changing: new Set(),
+  };
+}
+
 describe("packing a step's request", () => {
   propTest(
     "asks the viewport's options exactly once over the groups, in page order",
@@ -146,9 +175,9 @@ describe("packing a step's request", () => {
     property(buttons, choices, budget, (count, maxChoices, limit) => {
       const packing = tryPack(input(page(count), limit, maxChoices));
       if (packing?.kind !== "groups") return;
-      packing.groups.forEach((group, at) =>
-        expect(group.round).toEqual({ kind: "group", n: at + 1, of: packing.groups.length }),
-      );
+      for (const [at, group] of packing.groups.entries()) {
+        expect(group.round).toEqual({ kind: "group", n: at + 1, of: packing.groups.length });
+      }
     }),
   );
 
@@ -160,7 +189,7 @@ describe("packing a step's request", () => {
       if (packing?.kind !== "groups") return;
       const finalists = packing.groups.flatMap((group) => group.options.slice(0, group.elements)).slice(0, wanted);
       if (finalists.length === 0) return;
-      let packed;
+      let packed: Packed;
       try {
         packed = packFinalists(input(tree, limit, maxChoices), finalists, packing.groups.length);
       } catch (error) {
@@ -197,6 +226,19 @@ describe("packing a step's request", () => {
     }),
   );
 
+  it("splits a viewport whose lines add up under the budget but whose request does not", () => {
+    const tree = crowded();
+    const all = tryPack(input(tree, HUGE, 0));
+    expect(all?.kind).toBe("one");
+    const cost = (all as { packed: Packed }).packed.tokens;
+    const budget = cost - 1;
+    const packing = tryPack(input(tree, budget, 0));
+    // What main sent as one over-budget request, and the throwing check refused, is now asked in groups.
+    expect(packing?.kind).toBe("groups");
+    if (packing?.kind !== "groups") return;
+    for (const group of packing.groups) expect(group.tokens).toBeLessThanOrEqual(budget);
+  });
+
   propTest(
     "stays in budget, or throws TooBig",
     property(buttons, choices, budget, (count, maxChoices, limit) => {
@@ -204,6 +246,16 @@ describe("packing a step's request", () => {
       if (!packing) return;
       const packed = packing.kind === "one" ? [packing.packed] : packing.groups;
       for (const request of packed) expect(request.tokens).toBeLessThanOrEqual(limit);
+    }),
+  );
+
+  propTest(
+    "throws TooBig only where a smaller budget already could not pack",
+    property(buttons, choices, budget, gen.int(0, 20_000), (count, maxChoices, small, extra) => {
+      const tree = page(count);
+      const one = tryPack(input(tree, small, maxChoices));
+      if (!one) return;
+      expect(tryPack(input(tree, small + extra, maxChoices))).toBeDefined();
     }),
   );
 

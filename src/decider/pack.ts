@@ -186,9 +186,10 @@ export function pack(input: PackInput): Packing {
   const groups = viewportGroups(input, fixed);
   if (groups.length <= 1) {
     const packed = packWhole(input, fixed, undefined, { kind: "whole" });
-    // The doc's contract: one line of the viewport past the budget with what is always there cannot be packed.
-    if (packed.tokens > input.budget) throw new TooBig(packed.tokens, input.budget);
-    return { kind: "one", packed };
+    if (packed.tokens <= input.budget) return { kind: "one", packed };
+    // The lines added up under the budget while the whole request is over it (their indent and the
+    // JSON around each piece are counted once more): fall through to the groups, which halve it -
+    // and throw TooBig only when one line alone does not fit.
   }
   const fitted: number[][] = [];
   for (const lines of groups) splitToFit(input, fixed, lines, fitted);
